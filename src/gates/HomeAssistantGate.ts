@@ -7,8 +7,10 @@ import eventEmitter, { GATE_STATE_CHANGED } from '../events';
 // problem with HA can never leave notifications suppressed indefinitely.
 // Keep this well above HA_POLL_INTERVAL (default 30s).
 const STALE_AFTER_MS = 5 * 60 * 1000;
+// Minimum gap between repeated WARN lines for the same entity and failure kind
+const FAILURE_LOG_INTERVAL_MS = 10 * 60 * 1000;
 
-class HomeAssistantGate {
+export class HomeAssistantGate {
     private static readonly REQUEST_TIMEOUT_MS = 5000;
 
     public enabled: boolean = false;
@@ -71,6 +73,8 @@ class HomeAssistantGate {
             if (result.status === 'fulfilled' && result.value !== null) {
                 this.entityStates.set(entityId, result.value);
                 this.entityFetchedAt.set(entityId, Date.now());
+                // Recovered: a new failure right after this should be reported, not throttled
+                this.lastFailureLog.delete(entityId);
                 Logger.debug(`[HA Gate] Poll: ${entityId}=${result.value}`);
                 anySuccess = true;
             }
@@ -103,9 +107,10 @@ class HomeAssistantGate {
 
             // Not a usable reading: a malformed response (e.g. a proxy login page), or HA
             // saying it cannot tell. Treat like an unreachable HA so the last real reading
-            // is neither overwritten nor refreshed.
+            // is neither overwritten nor refreshed. Logged at WARN (throttled): if it
+            // persists, a closed gate silently reopens once the last 'off' goes stale.
             if (typeof state !== 'string' || state === '' || state === 'unavailable' || state === 'unknown') {
-                Logger.debug(`[HA Gate] Ignoring unusable state for ${entityId}: ${JSON.stringify(state)}`);
+                this.logUnusableState(entityId, response.data, state);
                 return null;
             }
 
@@ -137,9 +142,35 @@ class HomeAssistantGate {
             message = `Could not reach Home Assistant at ${this.haUrl} for ${entityId}: ${e?.message ?? e}`;
         }
 
+        this.logThrottled(entityId, signature, message);
+    }
+
+    private logUnusableState(entityId: string, data: unknown, state: unknown): void {
+        if (typeof state === 'string') {
+            this.logThrottled(
+                entityId,
+                `state-${state || 'empty'}`,
+                `Home Assistant reports ${entityId} as ${JSON.stringify(state)}; ignoring it and keeping the last real reading`
+            );
+            return;
+        }
+
+        const kind = typeof data === 'string'
+            ? (/^\s*</.test(data) ? 'an HTML page' : 'a non-JSON body')
+            : data && typeof data === 'object' ? 'JSON without a "state" field' : 'an empty body';
+        this.logThrottled(
+            entityId,
+            'no-state',
+            `Home Assistant returned ${kind} for ${entityId} (an auth proxy or login page in front of HA_URL?); ignoring it`
+        );
+    }
+
+    // WARN the first time, when the kind of failure changes, and every 10 minutes while
+    // it persists; DEBUG in between so a long outage does not fill the log every poll.
+    private logThrottled(entityId: string, signature: string, message: string): void {
         const previous = this.lastFailureLog.get(entityId);
         const now = Date.now();
-        if (!previous || previous.signature !== signature || now - previous.at > 10 * 60 * 1000) {
+        if (!previous || previous.signature !== signature || now - previous.at > FAILURE_LOG_INTERVAL_MS) {
             Logger.warn(`[HA Gate] ${message}`);
             this.lastFailureLog.set(entityId, { signature, at: now });
         } else {
