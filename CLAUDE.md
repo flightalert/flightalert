@@ -20,9 +20,12 @@ npm run build
 
 # Run built output
 npm start
+
+# Run the tests (node:test via tsx, no extra dependencies)
+npm test
 ```
 
-There are no tests in this project.
+Tests live in `test/*.test.ts` and are excluded from the `tsc` build. They import from `src/` with relative paths, use a temp dir per test for `node-persist` (`test/helpers.ts`), and stub `fetch`/`axios`/`Logger` with `mock.method` so everything is restored after each test. Covered: NDJSON parser, `Aircraft.isTooHigh`/`isTooFar`, receiver distance/direction, the Home Assistant gate, and the FlightAware cache and backoff. Not yet covered: the flight queue and Apprise notifications.
 
 ## Architecture
 

@@ -111,7 +111,7 @@ export class FlightAware implements IService {
         try {
             const persisted = await storage.getItem(this.persistKey(callsign));
             if(this.isFresh(persisted)) {
-                this.memory.set(callsign, persisted);
+                this.remember(callsign, persisted);
                 return persisted;
             }
         } catch (e: any) {
@@ -147,13 +147,18 @@ export class FlightAware implements IService {
         };
     }
 
-    private async storeFlight(callsign: string, flight: Record<string, any>): Promise<void> {
+    // Every insert into `memory` goes through here so the size cap always holds
+    private remember(callsign: string, flight: Record<string, any>): void {
         this.memory.delete(callsign);
         this.memory.set(callsign, flight);
         // A Map iterates in insertion order, so the first key is the oldest entry
         while(this.memory.size > FlightAware.MAX_MEMORY_ENTRIES) {
             this.memory.delete(this.memory.keys().next().value!);
         }
+    }
+
+    private async storeFlight(callsign: string, flight: Record<string, any>): Promise<void> {
+        this.remember(callsign, flight);
 
         try {
             await storage.setItem(this.persistKey(callsign), flight, { ttl: this.cacheTtlMs });
